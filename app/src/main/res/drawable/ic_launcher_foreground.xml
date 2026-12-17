@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Marco de imagen -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="4"
+        android:pathData="M36,30h36a6,6 0,0 1,6 6v36a6,6 0,0 1,-6 6h-36a6,6 0,0 1,-6 -6v-36a6,6 0,0 1,6 -6z" />
+    <!-- Sol -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M62,42m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+    <!-- Montañas -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M32,72L47,50L57,64L63,57L76,72Z" />
+</vector>

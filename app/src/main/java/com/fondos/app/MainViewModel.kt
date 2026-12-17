@@ -1,0 +1,202 @@
+package com.fondos.app
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.fondos.app.data.AppDatabase
+import com.fondos.app.data.MoodSettings
+import com.fondos.app.data.MoodStore
+import com.fondos.app.data.RotationSettings
+import com.fondos.app.data.SettingsStore
+import com.fondos.app.data.ThemeEntity
+import com.fondos.app.data.ThemeWithCount
+import com.fondos.app.data.WallpaperEntity
+import com.fondos.app.wallpaper.ImageStore
+import com.fondos.app.wallpaper.MoodManager
+import com.fondos.app.wallpaper.MoodScheduler
+import com.fondos.app.wallpaper.RotationScheduler
+import com.fondos.app.wallpaper.WallpaperRotator
+import com.fondos.app.wallpaper.WallpaperSetter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainViewModel(private val app: Application) : AndroidViewModel(app) {
+
+    private val dao = AppDatabase.get(app).dao()
+
+    /** null mientras se carga por primera vez. */
+    val themes: StateFlow<List<ThemeWithCount>?> =
+        dao.observeThemes().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private val _settings = MutableStateFlow(SettingsStore.load(app))
+    val settings: StateFlow<RotationSettings> = _settings.asStateFlow()
+
+    private val _importing = MutableStateFlow(false)
+    val importing: StateFlow<Boolean> = _importing.asStateFlow()
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val messages: SharedFlow<String> = _messages
+
+    private val _moodSettings = MutableStateFlow(MoodStore.load(app))
+    val moodSettings: StateFlow<MoodSettings> = _moodSettings.asStateFlow()
+
+    /** Id del tema elegido hoy como mood, o null. */
+    private val _todayMood = MutableStateFlow(MoodStore.todayMood(app))
+    val todayMood: StateFlow<Long?> = _todayMood.asStateFlow()
+
+    private val _showMoodPicker = MutableStateFlow(false)
+    val showMoodPicker: StateFlow<Boolean> = _showMoodPicker.asStateFlow()
+
+    init {
+        // El mood puede aplicarse desde la notificación mientras la app sigue abierta.
+        viewModelScope.launch { MoodManager.changes.collect { refresh() } }
+    }
+
+    /** Vuelve a leer la configuración guardada (puede haber cambiado fuera de la app). */
+    fun refresh() {
+        _settings.value = SettingsStore.load(app)
+        _moodSettings.value = MoodStore.load(app)
+        _todayMood.value = MoodStore.todayMood(app)
+    }
+
+    fun wallpapers(themeId: Long): Flow<List<WallpaperEntity>> = dao.observeWallpapers(themeId)
+
+    // ---- Temas ----
+
+    fun createTheme(name: String, onCreated: (Long) -> Unit) {
+        viewModelScope.launch {
+            val id = dao.insertTheme(ThemeEntity(name = name.trim()))
+            onCreated(id)
+        }
+    }
+
+    fun renameTheme(id: Long, name: String) {
+        viewModelScope.launch { dao.renameTheme(id, name.trim()) }
+    }
+
+    fun deleteTheme(id: Long) {
+        viewModelScope.launch {
+            val files = dao.getWallpapers(id)
+            dao.deleteWallpapersOfTheme(id)
+            dao.deleteTheme(id)
+            withContext(Dispatchers.IO) { files.forEach { ImageStore.delete(it.filePath) } }
+
+            // Si el tema se usaba en la rotación, se quita de ella.
+            val s = _settings.value
+            if (s.homeThemeId == id || s.lockThemeId == id) {
+                updateSettings {
+                    it.copy(
+                        homeThemeId = if (it.homeThemeId == id) SettingsStore.NONE else it.homeThemeId,
+                        lockThemeId = if (it.lockThemeId == id) SettingsStore.SAME_AS_HOME else it.lockThemeId,
+                    )
+                }
+            }
+        }
+    }
+
+    // ---- Fondos ----
+
+    fun importImages(themeId: Long, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _importing.value = true
+            val paths = withContext(Dispatchers.IO) { ImageStore.import(app, uris) }
+            dao.insertWallpapers(paths.map { WallpaperEntity(themeId = themeId, filePath = it) })
+            _importing.value = false
+            val failed = uris.size - paths.size
+            _messages.tryEmit(
+                buildString {
+                    append(if (paths.size == 1) "1 fondo añadido" else "${paths.size} fondos añadidos")
+                    if (failed > 0) append(" ($failed no se pudieron leer)")
+                }
+            )
+        }
+    }
+
+    fun removeWallpaper(wallpaper: WallpaperEntity) {
+        viewModelScope.launch {
+            dao.deleteWallpaper(wallpaper.id)
+            withContext(Dispatchers.IO) { ImageStore.delete(wallpaper.filePath) }
+        }
+    }
+
+    fun setWallpaper(wallpaper: WallpaperEntity, flags: Int) {
+        viewModelScope.launch {
+            val where = when (flags) {
+                WallpaperSetter.HOME -> "la pantalla de inicio"
+                WallpaperSetter.LOCK -> "la pantalla de bloqueo"
+                else -> "ambas pantallas"
+            }
+            runCatching { WallpaperSetter.apply(app, wallpaper.filePath, flags) }
+                .onSuccess { _messages.tryEmit("Fondo puesto en $where") }
+                .onFailure { _messages.tryEmit("No se pudo poner el fondo") }
+        }
+    }
+
+    // ---- Rotación ----
+
+    fun updateSettings(transform: (RotationSettings) -> RotationSettings) {
+        val s = transform(_settings.value)
+        _settings.value = s
+        SettingsStore.save(app, s)
+        RotationScheduler.apply(app, s)
+    }
+
+    fun useThemeForRotation(themeId: Long, themeName: String) {
+        updateSettings {
+            it.copy(enabled = true, homeThemeId = themeId, lockThemeId = SettingsStore.SAME_AS_HOME)
+        }
+        _messages.tryEmit("Rotación activada con «$themeName»")
+    }
+
+    fun rotateNow() {
+        viewModelScope.launch {
+            val changed = runCatching { WallpaperRotator.rotate(app) }.getOrDefault(false)
+            _messages.tryEmit(
+                if (changed) "Fondo cambiado" else "Elige en la rotación un tema que tenga fondos"
+            )
+        }
+    }
+
+    // ---- Mood del día ----
+
+    fun updateMoodSettings(transform: (MoodSettings) -> MoodSettings) {
+        val s = transform(_moodSettings.value)
+        _moodSettings.value = s
+        MoodStore.save(app, s)
+        MoodScheduler.apply(app, s)
+    }
+
+    fun showMessage(text: String) {
+        _messages.tryEmit(text)
+    }
+
+    fun openMoodPicker() {
+        _showMoodPicker.value = true
+    }
+
+    fun closeMoodPicker() {
+        _showMoodPicker.value = false
+    }
+
+    fun chooseMood(themeId: Long, themeName: String) {
+        _showMoodPicker.value = false
+        viewModelScope.launch {
+            val changed = MoodManager.applyMood(app, themeId)
+            refresh()
+            _messages.tryEmit(
+                if (changed) "Mood de hoy: $themeName" else "Mood de hoy: $themeName (no se pudo cambiar el fondo)"
+            )
+        }
+    }
+}
