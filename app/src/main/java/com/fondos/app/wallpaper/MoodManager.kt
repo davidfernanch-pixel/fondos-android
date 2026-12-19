@@ -30,8 +30,12 @@ object MoodManager {
 
     private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
-    /** Emite cada vez que se aplica un mood (también desde la notificación, con la app en segundo plano). */
+    /** Emite cuando algo cambia fuera de la pantalla: un mood elegido en la notificación o una alarma. */
     val changes: SharedFlow<Unit> = _changes
+
+    fun notifyChanged() {
+        _changes.tryEmit(Unit)
+    }
 
     /**
      * Pone [themeId] como tema de la rotación (inicio, y bloqueo igual que inicio), cambia el fondo
@@ -41,7 +45,7 @@ object MoodManager {
         val settings = SettingsStore.load(context)
             .copy(homeThemeId = themeId, lockThemeId = SettingsStore.SAME_AS_HOME)
         SettingsStore.save(context, settings)
-        RotationScheduler.apply(context, settings)
+        RotationScheduler.restart(context, settings)
         MoodStore.recordMood(context, themeId)
         cancelNotification(context)
 
@@ -51,7 +55,7 @@ object MoodManager {
             Log.w("Fondos", "No se pudo aplicar el mood", e)
             false
         }
-        _changes.tryEmit(Unit)
+        notifyChanged()
         return changed
     }
 
@@ -72,7 +76,10 @@ object MoodManager {
         ) {
             return false
         }
-        return NotificationManagerCompat.from(context).areNotificationsEnabled()
+        val nm = NotificationManagerCompat.from(context)
+        val channelBlocked =
+            nm.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE
+        return nm.areNotificationsEnabled() && !channelBlocked
     }
 
     /** Publica el aviso. Devuelve false si no hay temas con fondos o no se permiten notificaciones. */

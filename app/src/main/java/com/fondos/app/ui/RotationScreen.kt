@@ -2,8 +2,10 @@ package com.fondos.app.ui
 
 import android.Manifest
 import android.app.TimePickerDialog
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -51,6 +53,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fondos.app.MainViewModel
 import com.fondos.app.data.SettingsStore
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val INTERVALS = listOf(15L, 30L, 60L, 180L, 360L, 720L, 1440L)
@@ -59,6 +65,7 @@ private val INTERVALS = listOf(15L, 30L, 60L, 180L, 360L, 720L, 1440L)
 @Composable
 fun RotationScreen(vm: MainViewModel, snackbar: SnackbarHostState, onBack: () -> Unit) {
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val nextRotationAt by vm.nextRotationAt.collectAsStateWithLifecycle()
     val themes = vm.themes.collectAsStateWithLifecycle().value.orEmpty()
     val themeOptions = themes.map { it.theme.id to "${it.theme.name} (${it.wallpaperCount})" }
 
@@ -91,7 +98,11 @@ fun RotationScreen(vm: MainViewModel, snackbar: SnackbarHostState, onBack: () ->
                     Column(Modifier.weight(1f)) {
                         Text("Cambiar el fondo automáticamente", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            if (settings.enabled) "Activada" else "Desactivada",
+                            if (settings.enabled && nextRotationAt > 0) {
+                                "Próximo cambio: ${whenLabel(nextRotationAt)}"
+                            } else {
+                                "Desactivada"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -168,13 +179,6 @@ fun RotationScreen(vm: MainViewModel, snackbar: SnackbarHostState, onBack: () ->
                 Text("Cambiar ahora")
             }
 
-            Text(
-                "Android agrupa estas tareas para ahorrar batería, así que el cambio puede " +
-                    "retrasarse unos minutos respecto al intervalo elegido.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
             MoodSection(vm)
         }
     }
@@ -184,6 +188,8 @@ fun RotationScreen(vm: MainViewModel, snackbar: SnackbarHostState, onBack: () ->
 private fun MoodSection(vm: MainViewModel) {
     val context = LocalContext.current
     val mood by vm.moodSettings.collectAsStateWithLifecycle()
+    val nextReminderAt by vm.nextReminderAt.collectAsStateWithLifecycle()
+    val canNotify by vm.canNotify.collectAsStateWithLifecycle()
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -213,17 +219,39 @@ private fun MoodSection(vm: MainViewModel) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "Preguntarme cada mañana",
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.weight(1f),
-            )
+            Column(Modifier.weight(1f)) {
+                Text("Preguntarme cada mañana", style = MaterialTheme.typography.titleSmall)
+                if (mood.enabled && canNotify && nextReminderAt > 0) {
+                    Text(
+                        "Próximo aviso: ${whenLabel(nextReminderAt)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             Switch(
                 checked = mood.enabled,
                 onCheckedChange = { on ->
                     if (on) enable() else vm.updateMoodSettings { it.copy(enabled = false) }
                 },
             )
+        }
+        if (mood.enabled && !canNotify) {
+            Text(
+                "Las notificaciones de Fondos están bloqueadas, así que el aviso no puede llegarte.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+            OutlinedButton(
+                onClick = {
+                    context.startActivity(
+                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    )
+                },
+            ) {
+                Text("Permitir notificaciones")
+            }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Hora del aviso", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
@@ -245,6 +273,17 @@ private fun MoodSection(vm: MainViewModel) {
             Text("Elegir mood ahora")
         }
     }
+}
+
+/** "hoy a las 14:30", "mañana a las 09:00"… */
+private fun whenLabel(atMillis: Long): String {
+    val at = Instant.ofEpochMilli(atMillis).atZone(ZoneId.systemDefault())
+    val day = when (at.toLocalDate()) {
+        LocalDate.now() -> "hoy"
+        LocalDate.now().plusDays(1) -> "mañana"
+        else -> at.format(DateTimeFormatter.ofPattern("dd/MM", Locale.ROOT))
+    }
+    return "$day a las ${at.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT))}"
 }
 
 @Composable

@@ -64,4 +64,14 @@ object MoodStore {
     fun markNotified(context: Context) {
         prefs(context).edit().putString("notified_date", LocalDate.now().toString()).apply()
     }
+
+    fun clearNotified(context: Context) {
+        prefs(context).edit().remove("notified_date").apply()
+    }
+
+    /** Momento (epoch, ms) del próximo aviso; 0 si no hay ninguno previsto. */
+    fun nextReminderAt(context: Context): Long = prefs(context).getLong("next_at", 0)
+    fun setNextReminderAt(context: Context, atMillis: Long) {
+        prefs(context).edit().putLong("next_at", atMillis).apply()
+    }
 }

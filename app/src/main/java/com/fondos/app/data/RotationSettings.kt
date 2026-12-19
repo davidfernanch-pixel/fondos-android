@@ -50,6 +50,12 @@ object SettingsStore {
             .apply()
     }
 
+    /** Momento (epoch, ms) del próximo cambio automático; 0 si no hay ninguno previsto. */
+    fun nextRotationAt(context: Context): Long = prefs(context).getLong("next_at", 0)
+    fun setNextRotationAt(context: Context, atMillis: Long) {
+        prefs(context).edit().putLong("next_at", atMillis).apply()
+    }
+
     /** Posición en modo "en orden" y último fondo puesto, por pantalla ("home" / "lock"). */
     fun getPosition(context: Context, key: String): Int = prefs(context).getInt("pos_$key", -1)
     fun getLast(context: Context, key: String): Long = prefs(context).getLong("last_$key", -1)

@@ -54,11 +54,20 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private val _todayMood = MutableStateFlow(MoodStore.todayMood(app))
     val todayMood: StateFlow<Long?> = _todayMood.asStateFlow()
 
+    /** Próximo cambio de fondo y próximo aviso (epoch, ms); 0 si no hay. */
+    private val _nextRotationAt = MutableStateFlow(SettingsStore.nextRotationAt(app))
+    val nextRotationAt: StateFlow<Long> = _nextRotationAt.asStateFlow()
+    private val _nextReminderAt = MutableStateFlow(MoodStore.nextReminderAt(app))
+    val nextReminderAt: StateFlow<Long> = _nextReminderAt.asStateFlow()
+
+    private val _canNotify = MutableStateFlow(MoodManager.canNotify(app))
+    val canNotify: StateFlow<Boolean> = _canNotify.asStateFlow()
+
     private val _showMoodPicker = MutableStateFlow(false)
     val showMoodPicker: StateFlow<Boolean> = _showMoodPicker.asStateFlow()
 
     init {
-        // El mood puede aplicarse desde la notificación mientras la app sigue abierta.
+        // Puede elegirse un mood en la notificación, o saltar una alarma, con la app abierta.
         viewModelScope.launch { MoodManager.changes.collect { refresh() } }
     }
 
@@ -67,6 +76,9 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         _settings.value = SettingsStore.load(app)
         _moodSettings.value = MoodStore.load(app)
         _todayMood.value = MoodStore.todayMood(app)
+        _nextRotationAt.value = SettingsStore.nextRotationAt(app)
+        _nextReminderAt.value = MoodStore.nextReminderAt(app)
+        _canNotify.value = MoodManager.canNotify(app)
     }
 
     fun wallpapers(themeId: Long): Flow<List<WallpaperEntity>> = dao.observeWallpapers(themeId)
@@ -146,10 +158,14 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     // ---- Rotación ----
 
     fun updateSettings(transform: (RotationSettings) -> RotationSettings) {
-        val s = transform(_settings.value)
-        _settings.value = s
+        val old = _settings.value
+        val s = transform(old)
         SettingsStore.save(app, s)
-        RotationScheduler.apply(app, s)
+        // Solo se vuelve a contar desde cero si cambia el intervalo o se activa/desactiva.
+        if (s.enabled != old.enabled || s.intervalMinutes != old.intervalMinutes) {
+            RotationScheduler.restart(app, s)
+        }
+        refresh()
     }
 
     fun useThemeForRotation(themeId: Long, themeName: String) {
@@ -172,9 +188,9 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun updateMoodSettings(transform: (MoodSettings) -> MoodSettings) {
         val s = transform(_moodSettings.value)
-        _moodSettings.value = s
         MoodStore.save(app, s)
-        MoodScheduler.apply(app, s)
+        MoodScheduler.restart(app, s)
+        refresh()
     }
 
     fun showMessage(text: String) {
