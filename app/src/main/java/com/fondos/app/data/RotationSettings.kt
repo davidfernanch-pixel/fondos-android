@@ -1,6 +1,8 @@
 package com.fondos.app.data
 
 import android.content.Context
+import java.time.Instant
+import java.time.ZoneId
 
 /**
  * Configuración de la rotación automática.
@@ -8,6 +10,8 @@ import android.content.Context
  * [homeThemeId] y [lockThemeId] son ids de tema, o los valores especiales
  * [SettingsStore.NONE] (no cambiar esa pantalla) y [SettingsStore.SAME_AS_HOME]
  * (solo para bloqueo: poner la misma imagen que en inicio).
+ *
+ * [pauseStart] y [pauseEnd] son minutos desde medianoche; la pausa puede cruzar la medianoche.
  */
 data class RotationSettings(
     val enabled: Boolean = false,
@@ -16,7 +20,28 @@ data class RotationSettings(
     val intervalMinutes: Long = 60,
     val shuffle: Boolean = true,
     val onlyWhileCharging: Boolean = false,
-)
+    val pauseEnabled: Boolean = false,
+    val pauseStart: Int = 23 * 60,
+    val pauseEnd: Int = 7 * 60,
+) {
+    /** Si [atMillis] cae dentro de la pausa, devuelve cuándo termina; si no, devuelve [atMillis]. */
+    fun skipPause(atMillis: Long, zone: ZoneId = ZoneId.systemDefault()): Long {
+        if (!pauseEnabled || pauseStart == pauseEnd) return atMillis
+        val at = Instant.ofEpochMilli(atMillis).atZone(zone)
+        val minute = at.hour * 60 + at.minute
+        val crossesMidnight = pauseStart > pauseEnd
+        val paused = if (crossesMidnight) {
+            minute >= pauseStart || minute < pauseEnd
+        } else {
+            minute in pauseStart until pauseEnd
+        }
+        if (!paused) return atMillis
+        val endDay = at.toLocalDate().plusDays(if (crossesMidnight && minute >= pauseStart) 1 else 0)
+        return endDay.atTime(pauseEnd / 60, pauseEnd % 60).atZone(zone).toInstant().toEpochMilli()
+    }
+
+    fun isPausedAt(atMillis: Long): Boolean = skipPause(atMillis) != atMillis
+}
 
 object SettingsStore {
     const val NONE = -1L
@@ -36,6 +61,9 @@ object SettingsStore {
             intervalMinutes = p.getLong("interval", 60),
             shuffle = p.getBoolean("shuffle", true),
             onlyWhileCharging = p.getBoolean("charging", false),
+            pauseEnabled = p.getBoolean("pause", false),
+            pauseStart = p.getInt("pause_start", 23 * 60),
+            pauseEnd = p.getInt("pause_end", 7 * 60),
         )
     }
 
@@ -47,6 +75,9 @@ object SettingsStore {
             .putLong("interval", s.intervalMinutes)
             .putBoolean("shuffle", s.shuffle)
             .putBoolean("charging", s.onlyWhileCharging)
+            .putBoolean("pause", s.pauseEnabled)
+            .putInt("pause_start", s.pauseStart)
+            .putInt("pause_end", s.pauseEnd)
             .apply()
     }
 

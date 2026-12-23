@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.os.Build
 import android.util.DisplayMetrics
+import android.util.Log
 import android.view.WindowManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -21,15 +22,67 @@ object WallpaperSetter {
     const val BOTH = WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK
 
     /** Pone la imagen [path] como fondo en las pantallas indicadas por [flags]. */
-    suspend fun apply(context: Context, path: String, flags: Int) = withContext(Dispatchers.IO) {
+    suspend fun apply(context: Context, path: String, flags: Int) =
+        applyPair(context, path, path, flags)
+
+    /**
+     * Pone un par (horizontal y vertical) en las pantallas indicadas por [flags].
+     * Si el fondo animado está activo, pasa por [LiveWallpaperStore] porque `setBitmap` con
+     * `FLAG_SYSTEM` lo desactivaría.
+     */
+    suspend fun applyPair(context: Context, landPath: String, portPath: String, flags: Int) {
+        val wantHome = (flags and HOME) != 0
+        val wantLock = (flags and LOCK) != 0
+        if (!wantHome && !wantLock) return
+
+        val homeLive = LiveWallpaperStore.isHomeLive(context)
+        val lockLive = LiveWallpaperStore.isLockLive(context)
+        val lockShared = LiveWallpaperStore.isLockShared(context)
+
+        // Si ninguna pantalla afectada es animada, mantenemos una sola llamada a setBitmap.
+        if ((!wantHome || !homeLive) && (!wantLock || !lockLive)) {
+            applyStatic(context, pickForCurrentPosture(context, landPath, portPath), flags)
+            return
+        }
+
+        if (wantHome) {
+            if (homeLive) {
+                if (!wantLock && lockShared) {
+                    // Solo se quiere cambiar inicio: fijamos antes en bloqueo lo que se ve ahora.
+                    val current = LiveWallpaperStore.get(context, LiveWallpaperStore.SLOT_HOME)
+                    val currentPath = pickForCurrentPosture(context, current)
+                    if (currentPath != null && File(currentPath).isFile) {
+                        runCatching { applyStatic(context, currentPath, LOCK) }
+                            .onFailure { Log.w("Fondos", "No se pudo fijar el fondo de bloqueo actual", it) }
+                    }
+                }
+                LiveWallpaperStore.set(context, LiveWallpaperStore.SLOT_HOME, landPath, portPath)
+            } else {
+                applyStatic(context, pickForCurrentPosture(context, landPath, portPath), HOME)
+            }
+        }
+
+        if (wantLock) {
+            when {
+                lockLive -> LiveWallpaperStore.set(context, LiveWallpaperStore.SLOT_LOCK, landPath, portPath)
+                lockShared && wantHome -> Unit // Bloqueo ya muestra el de inicio que se acaba de cambiar.
+                else -> applyStatic(context, pickForCurrentPosture(context, landPath, portPath), LOCK)
+            }
+        }
+    }
+
+    private suspend fun applyStatic(context: Context, path: String, flags: Int) = withContext(Dispatchers.IO) {
         val (screenW, screenH) = screenSize(context)
+        // Las tablets se usan en vertical y en horizontal: la imagen debe cubrir las dos posturas.
+        val tablet = context.resources.configuration.smallestScreenWidthDp >= 600
+        val neededW = if (tablet) screenH else screenW
 
         // Decodifica a un tamaño cercano al de la pantalla (ImageDecoder respeta la rotación EXIF).
         val decoded = ImageDecoder.decodeBitmap(ImageDecoder.createSource(File(path))) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             val w = info.size.width
             val h = info.size.height
-            val scale = max(screenW.toFloat() / w, screenH.toFloat() / h)
+            val scale = max(neededW.toFloat() / w, screenH.toFloat() / h)
             if (scale < 1f) {
                 decoder.setTargetSize(
                     (w * scale).roundToInt().coerceAtLeast(1),
@@ -38,10 +91,23 @@ object WallpaperSetter {
             }
         }
 
-        val bitmap = centerCrop(decoded, screenW, screenH)
+        val bitmap = if (tablet) {
+            // Sin recortar a una postura: Android elige la parte visible cada vez que se gira.
+            limitAspect(decoded, screenH.toFloat() / screenW)
+        } else {
+            centerCrop(decoded, screenW, screenH)
+        }
         WallpaperManager.getInstance(context).setBitmap(bitmap, null, true, flags)
         if (bitmap !== decoded) decoded.recycle()
         bitmap.recycle()
+    }
+
+    /** Quita de los extremos lo que no se vería en ninguna postura (imágenes muy alargadas). */
+    private fun limitAspect(src: Bitmap, maxAspect: Float): Bitmap {
+        val w = minOf(src.width, ceil(src.height * maxAspect).toInt())
+        val h = minOf(src.height, ceil(src.width * maxAspect).toInt())
+        if (w == src.width && h == src.height) return src
+        return Bitmap.createBitmap(src, (src.width - w) / 2, (src.height - h) / 2, w, h)
     }
 
     /** Recorta la imagen por el centro para que encaje exactamente en la pantalla. */
@@ -67,10 +133,25 @@ object WallpaperSetter {
         return cropped
     }
 
-    /** Tamaño físico de la pantalla en vertical (ancho, alto). */
-    private fun screenSize(context: Context): Pair<Int, Int> {
+    private fun pickForCurrentPosture(context: Context, landPath: String, portPath: String): String =
+        if (landPath == portPath) landPath
+        else if (isCurrentlyLandscape(context)) landPath else portPath
+
+    private fun pickForCurrentPosture(context: Context, slot: LiveSlotImages): String? =
+        if (isCurrentlyLandscape(context)) {
+            slot.landPath ?: slot.portPath
+        } else {
+            slot.portPath ?: slot.landPath
+        }
+
+    private fun isCurrentlyLandscape(context: Context): Boolean {
+        val (w, h) = displayBounds(context)
+        return w > h
+    }
+
+    private fun displayBounds(context: Context): Pair<Int, Int> {
         val wm = context.getSystemService(WindowManager::class.java)
-        val (w, h) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val b = wm.maximumWindowMetrics.bounds
             b.width() to b.height()
         } else {
@@ -79,6 +160,11 @@ object WallpaperSetter {
             wm.defaultDisplay.getRealMetrics(dm)
             dm.widthPixels to dm.heightPixels
         }
+    }
+
+    /** Tamaño físico de la pantalla en vertical (ancho, alto). */
+    internal fun screenSize(context: Context): Pair<Int, Int> {
+        val (w, h) = displayBounds(context)
         return minOf(w, h) to maxOf(w, h)
     }
 }

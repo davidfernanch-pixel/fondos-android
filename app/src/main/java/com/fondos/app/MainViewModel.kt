@@ -13,6 +13,8 @@ import com.fondos.app.data.ThemeEntity
 import com.fondos.app.data.ThemeWithCount
 import com.fondos.app.data.WallpaperEntity
 import com.fondos.app.wallpaper.ImageStore
+import com.fondos.app.wallpaper.LiveWallpaperStatus
+import com.fondos.app.wallpaper.LiveWallpaperStore
 import com.fondos.app.wallpaper.MoodManager
 import com.fondos.app.wallpaper.MoodScheduler
 import com.fondos.app.wallpaper.RotationScheduler
@@ -63,6 +65,9 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     private val _canNotify = MutableStateFlow(MoodManager.canNotify(app))
     val canNotify: StateFlow<Boolean> = _canNotify.asStateFlow()
 
+    private val _liveStatus = MutableStateFlow(LiveWallpaperStore.status(app))
+    val liveStatus: StateFlow<LiveWallpaperStatus> = _liveStatus.asStateFlow()
+
     private val _showMoodPicker = MutableStateFlow(false)
     val showMoodPicker: StateFlow<Boolean> = _showMoodPicker.asStateFlow()
 
@@ -79,6 +84,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         _nextRotationAt.value = SettingsStore.nextRotationAt(app)
         _nextReminderAt.value = MoodStore.nextReminderAt(app)
         _canNotify.value = MoodManager.canNotify(app)
+        _liveStatus.value = LiveWallpaperStore.status(app)
     }
 
     fun wallpapers(themeId: Long): Flow<List<WallpaperEntity>> = dao.observeWallpapers(themeId)
@@ -150,7 +156,10 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
                 else -> "ambas pantallas"
             }
             runCatching { WallpaperSetter.apply(app, wallpaper.filePath, flags) }
-                .onSuccess { _messages.tryEmit("Fondo puesto en $where") }
+                .onSuccess {
+                    _liveStatus.value = LiveWallpaperStore.status(app)
+                    _messages.tryEmit("Fondo puesto en $where")
+                }
                 .onFailure { _messages.tryEmit("No se pudo poner el fondo") }
         }
     }
@@ -164,6 +173,8 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         // Solo se vuelve a contar desde cero si cambia el intervalo o se activa/desactiva.
         if (s.enabled != old.enabled || s.intervalMinutes != old.intervalMinutes) {
             RotationScheduler.restart(app, s)
+        } else {
+            RotationScheduler.ensure(app)
         }
         refresh()
     }
@@ -178,10 +189,18 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
     fun rotateNow() {
         viewModelScope.launch {
             val changed = runCatching { WallpaperRotator.rotate(app) }.getOrDefault(false)
+            _liveStatus.value = LiveWallpaperStore.status(app)
             _messages.tryEmit(
                 if (changed) "Fondo cambiado" else "Elige en la rotación un tema que tenga fondos"
             )
         }
+    }
+
+    /** Prepara las imágenes del fondo animado antes de abrir el selector del sistema. */
+    suspend fun prepareLiveWallpaper(): Boolean {
+        val ok = runCatching { WallpaperRotator.prepareLiveWallpaper(app) }.getOrDefault(false)
+        if (!ok) _messages.tryEmit("Añade primero algún fondo")
+        return ok
     }
 
     // ---- Mood del día ----

@@ -2,6 +2,9 @@ package com.fondos.app.ui
 
 import android.Manifest
 import android.app.TimePickerDialog
+import android.app.WallpaperManager
+import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -19,6 +22,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -44,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,7 +58,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fondos.app.MainViewModel
+import com.fondos.app.data.RotationSettings
 import com.fondos.app.data.SettingsStore
+import com.fondos.app.wallpaper.LiveWallpaperStore
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -87,6 +96,9 @@ fun RotationScreen(vm: MainViewModel, snackbar: SnackbarHostState, onBack: () ->
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
+                // En pantallas anchas, una columna centrada se lee mejor que los controles estirados.
+                .wrapContentWidth()
+                .widthIn(max = 640.dp)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
@@ -99,7 +111,8 @@ fun RotationScreen(vm: MainViewModel, snackbar: SnackbarHostState, onBack: () ->
                         Text("Cambiar el fondo automáticamente", style = MaterialTheme.typography.titleMedium)
                         Text(
                             if (settings.enabled && nextRotationAt > 0) {
-                                "Próximo cambio: ${whenLabel(nextRotationAt)}"
+                                val paused = settings.isPausedAt(System.currentTimeMillis())
+                                (if (paused) "En pausa · vuelve " else "Próximo cambio: ") + whenLabel(nextRotationAt)
                             } else {
                                 "Desactivada"
                             },
@@ -112,6 +125,10 @@ fun RotationScreen(vm: MainViewModel, snackbar: SnackbarHostState, onBack: () ->
                         onCheckedChange = { on -> vm.updateSettings { it.copy(enabled = on) } },
                     )
                 }
+            }
+
+            if (isTablet()) {
+                LiveWallpaperSection(vm)
             }
 
             Section("Pantalla de inicio") {
@@ -175,12 +192,143 @@ fun RotationScreen(vm: MainViewModel, snackbar: SnackbarHostState, onBack: () ->
                 )
             }
 
+            PauseSection(vm, settings)
+
             Button(onClick = vm::rotateNow, modifier = Modifier.fillMaxWidth()) {
                 Text("Cambiar ahora")
             }
 
             MoodSection(vm)
         }
+    }
+}
+
+@Composable
+private fun LiveWallpaperSection(vm: MainViewModel) {
+    val context = LocalContext.current
+    val liveStatus by vm.liveStatus.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var opening by remember { mutableStateOf(false) }
+
+    fun activate() {
+        if (opening) return
+        opening = true
+        scope.launch {
+            try {
+                if (vm.prepareLiveWallpaper()) {
+                    openLiveWallpaperPicker(context, vm::showMessage)
+                }
+            } finally {
+                opening = false
+            }
+        }
+    }
+
+    Section("Adaptar al girar") {
+        if (liveStatus.active) {
+            Column {
+                Text("Activado", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    if (liveStatus.lockCovered) {
+                        "También en la pantalla de bloqueo"
+                    } else {
+                        "En la pantalla de bloqueo se usa la imagen normal"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            OutlinedButton(onClick = ::activate, enabled = !opening) {
+                Text("Volver a activar")
+            }
+        } else {
+            Text(
+                "Centra la foto en cada postura y usa una horizontal o una vertical según gires la tablet.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(onClick = ::activate, enabled = !opening) {
+                Text("Activar")
+            }
+        }
+    }
+}
+
+/** Abre la vista previa del fondo animado sin consultar resolveActivity (visibilidad de paquetes). */
+private fun openLiveWallpaperPicker(context: Context, onError: (String) -> Unit) {
+    val changeIntent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).putExtra(
+        WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+        LiveWallpaperStore.component(context),
+    )
+    try {
+        context.startActivity(changeIntent)
+    } catch (_: ActivityNotFoundException) {
+        try {
+            context.startActivity(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER))
+        } catch (_: ActivityNotFoundException) {
+            onError("Este dispositivo no permite activar fondos animados")
+        }
+    }
+}
+
+@Composable
+private fun PauseSection(vm: MainViewModel, settings: RotationSettings) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Pausar en un horario", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Sin cambios automáticos en esas horas, para no gastar batería",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = settings.pauseEnabled,
+                onCheckedChange = { on -> vm.updateSettings { it.copy(pauseEnabled = on) } },
+            )
+        }
+        if (settings.pauseEnabled) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("De", style = MaterialTheme.typography.bodyMedium)
+                TimeButton(settings.pauseStart / 60, settings.pauseStart % 60) { h, m ->
+                    vm.updateSettings { it.copy(pauseStart = h * 60 + m) }
+                }
+                Text("a", style = MaterialTheme.typography.bodyMedium)
+                TimeButton(settings.pauseEnd / 60, settings.pauseEnd % 60) { h, m ->
+                    vm.updateSettings { it.copy(pauseEnd = h * 60 + m) }
+                }
+            }
+            if (settings.pauseStart == settings.pauseEnd) {
+                Text(
+                    "Elige dos horas distintas para que haya pausa.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
+}
+
+/** Botón con una hora que abre el selector al pulsarlo. */
+@Composable
+private fun TimeButton(hour: Int, minute: Int, onPick: (Int, Int) -> Unit) {
+    val context = LocalContext.current
+    OutlinedButton(
+        onClick = {
+            TimePickerDialog(
+                context,
+                { _, h, m -> onPick(h, m) },
+                hour,
+                minute,
+                DateFormat.is24HourFormat(context),
+            ).show()
+        },
+    ) {
+        Text("%02d:%02d".format(Locale.ROOT, hour, minute))
     }
 }
 
@@ -255,18 +403,8 @@ private fun MoodSection(vm: MainViewModel) {
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Hora del aviso", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            OutlinedButton(
-                onClick = {
-                    TimePickerDialog(
-                        context,
-                        { _, hour, minute -> vm.updateMoodSettings { it.copy(hour = hour, minute = minute) } },
-                        mood.hour,
-                        mood.minute,
-                        DateFormat.is24HourFormat(context),
-                    ).show()
-                },
-            ) {
-                Text("%02d:%02d".format(Locale.ROOT, mood.hour, mood.minute))
+            TimeButton(mood.hour, mood.minute) { h, m ->
+                vm.updateMoodSettings { it.copy(hour = h, minute = m) }
             }
         }
         Button(onClick = vm::openMoodPicker, modifier = Modifier.fillMaxWidth()) {

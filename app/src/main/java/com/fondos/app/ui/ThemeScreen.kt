@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -42,6 +44,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -80,6 +83,7 @@ fun ThemeScreen(
     }
     if (theme == null) return
 
+    val aspectRatio = wallpaperAspectRatio()
     var menuOpen by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -145,7 +149,7 @@ fun ThemeScreen(
                 )
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(110.dp),
+                    columns = GridCells.Adaptive(if (aspectRatio > 1f) 220.dp else if (isTablet()) 150.dp else 110.dp),
                     contentPadding = PaddingValues(
                         start = 12.dp,
                         end = 12.dp,
@@ -162,7 +166,7 @@ fun ThemeScreen(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .aspectRatio(9f / 19.5f)
+                                .aspectRatio(aspectRatio)
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable { selected = w },
                         )
@@ -173,9 +177,12 @@ fun ThemeScreen(
     }
 
     selected?.let { w ->
-        ModalBottomSheet(onDismissRequest = { selected = null }) {
+        ModalBottomSheet(
+            onDismissRequest = { selected = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = isTablet()),
+        ) {
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp),
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -185,7 +192,7 @@ fun ThemeScreen(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .height(280.dp)
-                        .aspectRatio(9f / 19.5f)
+                        .aspectRatio(aspectRatio)
                         .clip(RoundedCornerShape(16.dp)),
                 )
                 Text(

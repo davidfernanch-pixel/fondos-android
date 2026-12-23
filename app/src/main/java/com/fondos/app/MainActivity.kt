@@ -31,7 +31,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // El mood puede haberse cambiado desde la notificación con la app en segundo plano.
+        // El mood o el fondo animado pueden haber cambiado fuera de la app.
         vm.refresh()
     }
 

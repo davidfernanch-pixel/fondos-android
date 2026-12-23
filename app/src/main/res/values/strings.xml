@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Fondos</string>
+    <string name="live_wallpaper_description">Adapta el fondo al girar la tablet</string>
 </resources>
