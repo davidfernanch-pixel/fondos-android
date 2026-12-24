@@ -2,18 +2,26 @@ package com.fondos.app.wallpaper
 
 import android.app.WallpaperManager
 import android.content.Context
+import android.content.res.Resources
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Canvas
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Shader
 import android.os.Build
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.fondos.app.data.Framing
+import com.fondos.app.data.FramingStore
 import java.io.File
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 object WallpaperSetter {
 
@@ -77,6 +85,13 @@ object WallpaperSetter {
         val tablet = context.resources.configuration.smallestScreenWidthDp >= 600
         val neededW = if (tablet) screenH else screenW
 
+        // Si el usuario ha ajustado esta foto, manda lo que eligió.
+        val framing = if (tablet) null else FramingStore.get(context, path)
+        if (framing != null) {
+            setAndRecycle(context, renderFramed(path, screenW, screenH, framing), flags)
+            return@withContext
+        }
+
         // Decodifica a un tamaño cercano al de la pantalla (ImageDecoder respeta la rotación EXIF).
         val decoded = ImageDecoder.decodeBitmap(ImageDecoder.createSource(File(path))) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
@@ -95,11 +110,49 @@ object WallpaperSetter {
             // Sin recortar a una postura: Android elige la parte visible cada vez que se gira.
             limitAspect(decoded, screenH.toFloat() / screenW)
         } else {
-            centerCrop(decoded, screenW, screenH)
+            val cropped = centerCrop(decoded, screenW, screenH)
+            addZoomMargin(cropped, systemZoom()).also { if (it !== cropped && cropped !== decoded) cropped.recycle() }
         }
-        WallpaperManager.getInstance(context).setBitmap(bitmap, null, true, flags)
         if (bitmap !== decoded) decoded.recycle()
+        setAndRecycle(context, bitmap, flags)
+    }
+
+    private fun setAndRecycle(context: Context, bitmap: Bitmap, flags: Int) {
+        WallpaperManager.getInstance(context).setBitmap(bitmap, null, true, flags)
         bitmap.recycle()
+    }
+
+    private fun renderFramed(path: String, screenW: Int, screenH: Int, framing: Framing): Bitmap {
+        val framed = FramingRenderer.render(path, screenW, screenH, framing)
+        return addZoomMargin(framed, systemZoom()).also { if (it !== framed) framed.recycle() }
+    }
+
+    /**
+     * Android muestra el fondo ampliado (normalmente un 10 %) para poder animarlo, y con eso corta
+     * los cuatro bordes. Este es el valor que usa el móvil, o 1 si no lo amplía.
+     */
+    private fun systemZoom(): Float {
+        val res = Resources.getSystem()
+        val id = res.getIdentifier("config_wallpaperMaxScale", "dimen", "android")
+        if (id == 0) return 1f
+        return runCatching { res.getFloat(id) }.getOrDefault(1f).coerceIn(1f, 1.5f)
+    }
+
+    /**
+     * Rodea la imagen con un margen que repite sus bordes en espejo, para que la ampliación del
+     * sistema se coma el margen y la foto se vea entera. El margen solo se asoma en las animaciones.
+     */
+    private fun addZoomMargin(src: Bitmap, zoom: Float): Bitmap {
+        val w = (src.width * zoom).roundToInt()
+        val h = (src.height * zoom).roundToInt()
+        if (w <= src.width && h <= src.height) return src
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val shader = BitmapShader(src, Shader.TileMode.MIRROR, Shader.TileMode.MIRROR)
+        shader.setLocalMatrix(
+            Matrix().apply { setTranslate(((w - src.width) / 2).toFloat(), ((h - src.height) / 2).toFloat()) },
+        )
+        Canvas(out).drawPaint(Paint().apply { this.shader = shader })
+        return out
     }
 
     /** Quita de los extremos lo que no se vería en ninguna postura (imágenes muy alargadas). */

@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.fondos.app.data.AppDatabase
+import com.fondos.app.data.Framing
+import com.fondos.app.data.FramingStore
 import com.fondos.app.data.MoodSettings
 import com.fondos.app.data.MoodStore
 import com.fondos.app.data.RotationSettings
@@ -108,6 +110,7 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
             dao.deleteWallpapersOfTheme(id)
             dao.deleteTheme(id)
             withContext(Dispatchers.IO) { files.forEach { ImageStore.delete(it.filePath) } }
+            FramingStore.remove(app, files.map { it.filePath })
 
             // Si el tema se usaba en la rotación, se quita de ella.
             val s = _settings.value
@@ -145,7 +148,20 @@ class MainViewModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             dao.deleteWallpaper(wallpaper.id)
             withContext(Dispatchers.IO) { ImageStore.delete(wallpaper.filePath) }
+            FramingStore.remove(app, listOf(wallpaper.filePath))
         }
+    }
+
+    private val _framings = MutableStateFlow(FramingStore.all(app))
+
+    /** Ajustes guardados de las fotos, por nombre de archivo. */
+    val framings: StateFlow<Map<String, Framing>> = _framings.asStateFlow()
+
+    /** Guarda cómo se coloca la foto y, si [setNow], la pone ya en las dos pantallas. */
+    fun saveFraming(wallpaper: WallpaperEntity, framing: Framing, setNow: Boolean) {
+        FramingStore.set(app, wallpaper.filePath, framing)
+        _framings.value = FramingStore.all(app)
+        if (setNow) setWallpaper(wallpaper, WallpaperSetter.BOTH) else _messages.tryEmit("Ajuste guardado")
     }
 
     fun setWallpaper(wallpaper: WallpaperEntity, flags: Int) {

@@ -39,6 +39,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -56,12 +57,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
 import com.fondos.app.MainViewModel
 import com.fondos.app.data.WallpaperEntity
+import com.fondos.app.data.Framing
 import com.fondos.app.wallpaper.WallpaperSetter
 import java.io.File
 
@@ -92,6 +92,11 @@ fun ThemeScreen(
     var selected by remember { mutableStateOf<WallpaperEntity?>(null) }
     // Fondo que se está viendo a pantalla completa.
     var viewingId by rememberSaveable { mutableStateOf<Long?>(null) }
+    // Foto que se está ajustando a la pantalla. El ajuste es para una sola postura y para el fondo normal.
+    var adjustingId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val live by vm.liveStatus.collectAsStateWithLifecycle()
+    val framings by vm.framings.collectAsStateWithLifecycle()
+    val canAdjust = !isTablet() && !live.homeLive && !live.lockLive
 
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50)
@@ -164,10 +169,9 @@ fun ThemeScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(wallpapers, key = { it.id }) { w ->
-                        AsyncImage(
-                            model = File(w.filePath),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
+                        WallpaperThumb(
+                            path = w.filePath,
+                            framing = if (canAdjust) framings[File(w.filePath).name] else null,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(aspectRatio)
@@ -195,12 +199,11 @@ fun ThemeScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                AsyncImage(
-                    model = File(w.filePath),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
+                WallpaperThumb(
+                    path = w.filePath,
+                    framing = if (canAdjust) framings[File(w.filePath).name] else null,
                     modifier = Modifier
-                        .height(280.dp)
+                        .height(260.dp)
                         .aspectRatio(aspectRatio)
                         .clip(RoundedCornerShape(16.dp))
                         .clickable(onClickLabel = "Ver en grande") { viewingId = w.id; selected = null },
@@ -210,6 +213,9 @@ fun ThemeScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (canAdjust) {
+                    OutlinedButton(onClick = { adjustingId = w.id; selected = null }) { Text("Ajustar cómo se ve") }
+                }
                 Text(
                     "Poner como fondo",
                     style = MaterialTheme.typography.titleMedium,
@@ -248,9 +254,19 @@ fun ThemeScreen(
                 snackbar = snackbar,
                 onPageChange = { viewingId = it },
                 onSet = { w, flags -> vm.setWallpaper(w, flags) },
+                onAdjust = if (canAdjust) { w -> adjustingId = w.id } else null,
                 onClose = { viewingId = null },
             )
         }
+    }
+
+    wallpapers.firstOrNull { it.id == adjustingId }?.let { w ->
+        FramingEditor(
+            path = w.filePath,
+            initial = remember(w.id) { framings[File(w.filePath).name] ?: Framing() },
+            onSave = { framing, setNow -> vm.saveFraming(w, framing, setNow); adjustingId = null },
+            onClose = { adjustingId = null },
+        )
     }
 
     if (renaming) {

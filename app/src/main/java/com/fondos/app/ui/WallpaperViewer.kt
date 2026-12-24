@@ -85,6 +85,8 @@ fun WallpaperViewer(
     snackbar: SnackbarHostState,
     onPageChange: (Long) -> Unit,
     onSet: (WallpaperEntity, Int) -> Unit,
+    /** null si aquí no se puede ajustar (tablets y fondo animado). */
+    onAdjust: ((WallpaperEntity) -> Unit)?,
     onClose: () -> Unit,
 ) {
     val pager = rememberPagerState(
@@ -136,6 +138,12 @@ fun WallpaperViewer(
                     val set = { flags: Int ->
                         wallpapers.getOrNull(pager.currentPage)?.let { onSet(it, flags) }
                         Unit
+                    }
+                    if (onAdjust != null) {
+                        FilledTonalButton(
+                            onClick = { wallpapers.getOrNull(pager.currentPage)?.let(onAdjust) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Ajustar cómo se ve") }
                     }
                     Button(onClick = { set(WallpaperSetter.BOTH) }, Modifier.fillMaxWidth()) {
                         Text("Poner en ambas pantallas")
@@ -266,7 +274,7 @@ private fun androidx.compose.ui.input.pointer.PointerEvent.calculateSpread(): Fl
 
 /** Esconde las barras del sistema mientras se mira la foto; se asoman deslizando desde el borde. */
 @Composable
-private fun HideSystemBars() {
+internal fun HideSystemBars() {
     val activity: Activity? = LocalActivity.current
     DisposableEffect(activity) {
         val controller = activity?.window?.let { WindowCompat.getInsetsController(it, it.decorView) }
