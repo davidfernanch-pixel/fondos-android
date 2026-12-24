@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,6 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,6 +90,8 @@ fun ThemeScreen(
     var renaming by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<WallpaperEntity?>(null) }
+    // Fondo que se está viendo a pantalla completa.
+    var viewingId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50)
@@ -168,7 +172,12 @@ fun ThemeScreen(
                                 .fillMaxWidth()
                                 .aspectRatio(aspectRatio)
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { selected = w },
+                                .combinedClickable(
+                                    onClickLabel = "Opciones",
+                                    onLongClickLabel = "Ver en grande",
+                                    onLongClick = { viewingId = w.id },
+                                    onClick = { selected = w },
+                                ),
                         )
                     }
                 }
@@ -193,7 +202,13 @@ fun ThemeScreen(
                     modifier = Modifier
                         .height(280.dp)
                         .aspectRatio(aspectRatio)
-                        .clip(RoundedCornerShape(16.dp)),
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClickLabel = "Ver en grande") { viewingId = w.id; selected = null },
+                )
+                Text(
+                    "Toca la foto para verla en grande",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
                     "Poner como fondo",
@@ -222,6 +237,19 @@ fun ThemeScreen(
                     Text("Quitar de este tema", color = MaterialTheme.colorScheme.error)
                 }
             }
+        }
+    }
+
+    viewingId?.let { id ->
+        if (wallpapers.any { it.id == id }) {
+            WallpaperViewer(
+                wallpapers = wallpapers,
+                startId = id,
+                snackbar = snackbar,
+                onPageChange = { viewingId = it },
+                onSet = { w, flags -> vm.setWallpaper(w, flags) },
+                onClose = { viewingId = null },
+            )
         }
     }
 
